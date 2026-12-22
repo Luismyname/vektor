@@ -1,6 +1,6 @@
-import { useState, useRef, type CSSProperties, type DragEvent, type KeyboardEvent, type ChangeEvent, type RefObject } from 'react'
-import { useEnergyPopover } from '../../hooks/useEnergyPopover'
-import { saveEnergyAtTaskEnd, saveEnergyAtTaskStart } from '../../services/energy'
+import { useState, useRef, type CSSProperties, type DragEvent, type KeyboardEvent, type ChangeEvent } from 'react'
+import { useEnergyCapture } from '../../hooks/weekly-planner/useEnergyCapture'
+import { saveEnergyAtTaskStart } from '../../services/energy'
 import { recordTaskImpact } from '../../services/energy-impact-engine'
 import { parseTime } from '../../services/weekly-planner'
 import type { Task } from '../../types'
@@ -35,10 +35,28 @@ const STATUS_LABELS: Record<string, string> = { scheduled: 'Programada', complet
 
 // Renderiza una tarea posicionada por horario y habilita edición en un modal.
 export default function TaskBlock({ entry, task, onStatusChange, onDragStart, onAutoReschedule, onDurationChange, onDelete, onTaskUpdate, userId, onStartTask }: TaskBlockProps) {
-  const { openEnergyPopover } = useEnergyPopover()
+  const { openEnergyPopover: openEnergyPopoverHandler } = useEnergyCapture({
+    userId,
+    source: 'task',
+    relatedId: task.id,
+    labels: {
+      start: 'Energía inicial',
+      finish: 'Energía al finalizar',
+    },
+    onSaveStart: async (energy) => {
+      const { error } = await saveEnergyAtTaskStart(userId, energy)
+      if (error) throw error
+      const impact = await recordTaskImpact(userId, task.id, 'start', energy)
+      if (impact.error) throw impact.error
+      return { id: impact.data?.id }
+    },
+    onSaveFinish: async (energy, impactId) => {
+      const impact = await recordTaskImpact(userId, task.id, 'finish', energy, impactId || undefined)
+      if (impact.error) throw impact.error
+    },
+  })
   const articleRef = useRef<HTMLElement>(null)
   const statusTriggerRef = useRef<HTMLSelectElement>(null)
-  const impactIdRef = useRef<string | null>(null)
   
   const [isEditing, setIsEditing] = useState(false)
   const [showModal, setShowModal] = useState(false)
@@ -61,38 +79,11 @@ export default function TaskBlock({ entry, task, onStatusChange, onDragStart, on
     setIsEditing(false)
   }
 
-  const openEnergyCapture = (
-    phase: 'start' | 'finish',
-    triggerRef = articleRef,
-    recordCompletedImpact = entry.status === 'completed',
-  ) => {
-    openEnergyPopover({
-      value: entry.energy_level,
-      label: phase === 'start' ? 'Energía inicial' : 'Energía al finalizar',
-      triggerRef,
-      onSave: async (energy) => {
-        const { error } = phase === 'start'
-          ? await saveEnergyAtTaskStart(userId, energy)
-          : await saveEnergyAtTaskEnd(userId, energy)
-        if (error) throw error
-        if (phase === 'start') {
-          const impact = await recordTaskImpact(userId, task.id, 'start', energy)
-          if (impact.error) throw impact.error
-          impactIdRef.current = impact.data?.id || null
-        } else if (recordCompletedImpact) {
-          const impact = await recordTaskImpact(userId, task.id, 'finish', energy, impactIdRef.current || undefined)
-          if (impact.error) throw impact.error
-          impactIdRef.current = null
-        }
-      },
-    })
-  }
-
-  const changeStatus = (status: string, triggerRef: RefObject<HTMLElement | null> = articleRef) => {
+  const changeStatus = (status: string) => {
     onStatusChange(entry, status)
     if (!['completed', 'failed', 'moved'].includes(status)) return
 
-    openEnergyCapture('finish', triggerRef, status === 'completed')
+    openEnergyPopoverHandler('finish', articleRef)
   }
 
   const handleStatusChange = (event: ChangeEvent<HTMLSelectElement>) => {
@@ -121,8 +112,8 @@ export default function TaskBlock({ entry, task, onStatusChange, onDragStart, on
         showStartAction
         onClose={() => setShowContextMenu(false)}
         onStart={() => onStartTask?.(entry, task)}
-        onComplete={() => changeStatus('completed', articleRef)}
-        onEnergy={() => openEnergyCapture(entry.status === 'scheduled' ? 'start' : 'finish')}
+        onComplete={() => changeStatus('completed')}
+        onEnergy={() => openEnergyPopoverHandler(entry.status === 'scheduled' ? 'start' : 'finish', articleRef)}
         onEdit={() => setShowModal(true)}
         onDelete={() => onDelete(entry.id)}
       />
